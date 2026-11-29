@@ -147,7 +147,8 @@ class AccountsView(QWidget):
         ih.setContentsMargins(20, 14, 20, 14)
         ih.setSpacing(14)
         lock = label()
-        lock.setPixmap(icons.pixmap("lock", C["success"] if not store_error else C["danger"], 22))
+        self._lock, self._store_error = lock, store_error
+        self.retheme()
         ih.addWidget(lock)
         txt = (f"Tus claves y tokens se guardan cifrados en el llavero del sistema ({backend_name})."
                if not store_error else f"Llavero no disponible: {store_error}")
@@ -157,3 +158,7 @@ class AccountsView(QWidget):
         ih.addWidget(guide)
         lay.addWidget(info)
         lay.addStretch(1)
+
+    def retheme(self) -> None:
+        ok = not self._store_error
+        self._lock.setPixmap(icons.pixmap("lock", C["success"] if ok else C["danger"], 22))

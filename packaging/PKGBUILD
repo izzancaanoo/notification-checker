@@ -1,6 +1,6 @@
 # Paquete local: ejecuta `makepkg -si` dentro de esta carpeta.
 pkgname=notification-checker
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="Panel de escritorio con notificaciones y visitas de Instagram, Facebook y TikTok"
 arch=('any')

@@ -20,7 +20,10 @@ def main() -> int:
     from . import APP_ID, APP_NAME
     from .storage import SecretStore, StateFile
     from .ui.main_window import MainWindow
-    from .ui.theme import FONT_FAMILIES, stylesheet
+    from .ui.theme import FONT_FAMILIES, apply_theme
+    from .updater import cleanup_old_exe
+
+    cleanup_old_exe()
 
     from PySide6.QtCore import QCoreApplication, Qt
 
@@ -42,11 +45,16 @@ def main() -> int:
     font.setHintingPreference(QFont.PreferNoHinting)
     app.setFont(font)
     app.setStyle("Fusion")
-    app.setStyleSheet(stylesheet())
+    state = StateFile()
+    apply_theme((state.data.get("ui") or {}).get("theme", "system"))
 
-    window = MainWindow(SecretStore(), StateFile())
+    window = MainWindow(SecretStore(), state)
     window.resize(1240, 800)
     window.show()
+    if os.environ.get("NC_SMOKE_TEST"):
+        # Prueba de arranque (CI): cierra sola tras unos segundos si nada ha fallado.
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(int(os.environ["NC_SMOKE_TEST"]) * 1000, app.quit)
     return app.exec()
 
 

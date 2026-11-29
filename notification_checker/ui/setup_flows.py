@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFrame, QLineEdit, QVBoxLayout
 
 from ..providers import meta as meta_mod
 from ..providers import tiktok as tiktok_mod
+from .theme import C
 from .widgets import label
 from .wizard import ChecklistStep, ConnectStep, KeysStep, Step, button
 
@@ -60,7 +61,7 @@ def build_meta_steps(runner, verify: Callable[[dict], str], on_verified: Callabl
         "Tu cuenta de <b>Instagram es profesional</b> (Empresa o Creador). En Instagram: "
         "<i>Configuración › Tipo de cuenta y herramientas › Cambiar a cuenta profesional</i>.",
         "Tienes una <b>Página de Facebook</b> que administras. "
-        "<a href='https://www.facebook.com/pages/?category=your_pages' style='color:#a78bfa'>Ver mis Páginas</a>",
+        "<a href='https://www.facebook.com/pages/?category=your_pages' style='color:" + C["link"] + "'>Ver mis Páginas</a>",
         "Tu Instagram está <b>vinculado a esa Página</b>: en la Página, "
         "<i>Configuración › Cuentas vinculadas › Instagram › Conectar</i>.",
     ], "Lo tengo todo listo")

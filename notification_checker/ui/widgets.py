@@ -5,10 +5,12 @@ from __future__ import annotations
 import html
 import re
 
-from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEasingCurve, QObject, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+    QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLayout,
     QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -16,6 +18,8 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 
 from ..models import DailyStat, Notification
 from . import icons
+from .categories import Category
+from .describe import describe
 from .format import fmt_num, fmt_relative
 from .theme import C, KIND_LABELS, KIND_STYLE, NETWORKS
 
@@ -251,7 +255,7 @@ class NotifAvatar(QWidget):
         self.update()
 
     def _initials(self) -> str:
-        src = (self.n.actor or "").lstrip("@").strip()
+        src = describe(self.n).who.lstrip("@").strip()
         if not src:
             return NETWORKS[self.n.network]["short"]
         parts = [p for p in re.split(r"[\s,]+", src) if p[:1].isalpha()]
@@ -294,18 +298,20 @@ class NotifAvatar(QWidget):
                      self._glyph, QRectF(self._glyph.rect()))
 
 
-def rich_title(n: Notification) -> str:
-    """Título con el autor y el grupo en negrita, como en Facebook."""
-    title = n.title
-    actor = n.actor or (title.split(" ", 1)[0] if title.startswith("@") else "")
-    if not actor and not n.highlight:
-        return f"<span style='color:{C['text']}; font-weight:700'>{html.escape(title)}</span>"
-    out = html.escape(title)
-    for part in (actor, n.highlight):
-        if part and part in title:
-            esc = html.escape(part)
-            out = out.replace(esc, f"<b style='color:{C['text']}'>{esc}</b>", 1)
-    return f"<span style='color:{C['text_soft']}'>{out}</span>"
+def _clip(text: str, limit: int = 220) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def who_where_html(n: Notification) -> str:
+    """Segunda línea de la tarjeta: «De <b>Ana</b> · en «Grupo»»."""
+    d = describe(n)
+    parts = []
+    if d.who:
+        parts.append(f"De <b style='color:{C['text']}'>{html.escape(_clip(d.who, 120))}</b>")
+    if d.where:
+        parts.append(html.escape(_clip(d.where, 90)))
+    return f"<span style='color:{C['text_soft']}'>{' · '.join(parts)}</span>" if parts else ""
 
 
 class NotificationCard(QFrame):
@@ -324,17 +330,22 @@ class NotificationCard(QFrame):
 
         col = QVBoxLayout()
         col.setSpacing(3)
-        title = QLabel(rich_title(notification))
-        title.setObjectName("notifTitle")
-        title.setTextFormat(Qt.RichText)
-        title.setWordWrap(True)
+        desc = describe(notification)
+        title = label(_clip(desc.headline, 160), "notifTitle", wrap=True)
         title.setAttribute(Qt.WA_TransparentForMouseEvents)
         col.addWidget(title)
-        body = (notification.body or "").strip().replace("\n", " ")
-        if body:
-            if len(body) > 220:
-                body = body[:217].rstrip() + "…"
-            b = label(body, "notifBody", wrap=True)
+        sub_html = who_where_html(notification)
+        if sub_html:
+            sub = QLabel(sub_html)
+            sub.setObjectName("notifWho")
+            sub.setTextFormat(Qt.RichText)
+            sub.setWordWrap(True)
+            sub.setAttribute(Qt.WA_TransparentForMouseEvents)
+            col.addWidget(sub)
+        if desc.quote:
+            text = _clip(desc.quote)
+            b = label(f"«{text}»" if desc.quoted and not text.startswith("«") else text,
+                      "notifBody", wrap=True)
             b.setAttribute(Qt.WA_TransparentForMouseEvents)
             col.addWidget(b)
         self.meta = QLabel()
@@ -350,7 +361,7 @@ class NotificationCard(QFrame):
     def _meta_html(self, read: bool) -> str:
         n = self.notification
         when = html.escape(fmt_relative(n.timestamp))
-        when_style = f"color:{C['muted']}" if read else "color:#a78bfa; font-weight:700"
+        when_style = f"color:{C['muted']}" if read else f"color:{C['link']}; font-weight:700"
         extra = [NETWORKS[n.network]["name"]]
         if n.id.startswith("fbw:"):
             extra.append("Perfil y grupos")
@@ -462,3 +473,128 @@ class Toast(QLabel):
         self._anim.setEndValue(0.0)
         self._fading = True
         self._anim.start()
+
+
+class FlowLayout(QLayout):
+    """Coloca los widgets en fila y pasa a la línea siguiente cuando no caben."""
+
+    def __init__(self, parent: QWidget | None = None, spacing: int = 8) -> None:
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._layout(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect) -> None:
+        super().setGeometry(rect)
+        self._layout(rect, apply=True)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _layout(self, rect, apply: bool) -> int:
+        x, y, line = rect.x(), rect.y(), 0
+        for item in self._items:
+            if item.widget() and item.widget().isHidden():
+                continue
+            hint = item.sizeHint()
+            if x + hint.width() > rect.right() + 1 and line > 0:
+                x, y, line = rect.x(), y + line + self._spacing, 0
+            if apply:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._spacing
+            line = max(line, hint.height())
+        return y + line - rect.y()
+
+
+class KindDot(QWidget):
+    """Círculo de color con el icono de una categoría."""
+
+    def __init__(self, color: str, glyph: str, size: int = 30, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self._color = QColor(color)
+        self._glyph = icons.pixmap(glyph, "#ffffff", int(size * 0.5), stroke=2.2)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect())
+        p.setPen(Qt.NoPen)
+        p.setBrush(self._color)
+        p.drawEllipse(r)
+        g = r.width() * 0.5
+        p.drawPixmap(QRectF(r.center().x() - g / 2, r.center().y() - g / 2, g, g),
+                     self._glyph, QRectF(self._glyph.rect()))
+
+
+class CategoryHeader(QWidget):
+    """Título de una sección de categoría: icono, nombre, recuento y «sin leer»."""
+
+    def __init__(self, cat: Category, total: int, unread: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 0, 0, 0)
+        lay.setSpacing(10)
+        lay.addWidget(KindDot(cat.color, cat.icon, 28))
+        lay.addWidget(label(cat.name, "catTitle"))
+        lay.addWidget(label(str(total), "catCount"))
+        if unread:
+            lay.addWidget(label(f"{unread} sin leer", "catUnread"))
+        lay.addStretch(1)
+        self.setToolTip(cat.hint)
+
+
+class CategoryTile(QFrame):
+    """Tarjeta pulsable del resumen por categorías de la pantalla de inicio."""
+
+    clicked = Signal(str)
+
+    def __init__(self, cat: Category, total: int, unread: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.key = cat.key
+        self.setObjectName("catTile")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(cat.hint)
+        self.setFixedSize(176, 84)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(12)
+        lay.addWidget(KindDot(cat.color, cat.icon, 34), 0, Qt.AlignVCenter)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        col.addWidget(label(fmt_num(unread if unread else total), "catTileValue"))
+        col.addWidget(label(cat.short, "catTileName"))
+        col.addWidget(label("sin leer" if unread else "en total", "catTileSub"))
+        lay.addLayout(col, 1)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.key)
+        super().mouseReleaseEvent(event)

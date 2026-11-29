@@ -359,7 +359,7 @@ class TikTokProvider:
             out.append(Notification(
                 id=f"tt:follower:{snap['ts']}", network="tiktok", kind="follower",
                 title=f"{d} seguidor{'es' if d > 1 else ''} nuevo{'s' if d > 1 else ''}",
-                body=f"Ahora tienes {f_new:,} seguidores.".replace(",", "."),
+                body=f"Ahora tienes {f_new:,} seguidor{'es' if f_new != 1 else ''}.".replace(",", "."),
                 timestamp=ts, url="",
             ))
         old_videos = last.get("videos") or {}

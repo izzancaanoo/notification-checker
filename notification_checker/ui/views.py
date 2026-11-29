@@ -11,9 +11,12 @@ from PySide6.QtWidgets import (
 from ..models import NETWORKS as NETWORK_IDS
 from ..models import DailyStat, Notification, Profile
 from . import icons
+from .categories import BY_KEY, CATEGORIES, group_by_category
 from .format import day_group, fmt_num, greeting_for_hour
 from .theme import C, NETWORKS
-from .widgets import Avatar, MiniStat, NetworkBadge, NotificationCard, label
+from .widgets import (
+    Avatar, CategoryHeader, CategoryTile, FlowLayout, MiniStat, NetworkBadge, NotificationCard, label,
+)
 
 
 def scroll_page() -> tuple[QScrollArea, QVBoxLayout]:
@@ -35,6 +38,7 @@ def clear_layout(lay) -> None:
     while lay.count():
         item = lay.takeAt(0)
         if item.widget():
+            item.widget().hide()
             item.widget().deleteLater()
         elif item.layout():
             clear_layout(item.layout())
@@ -121,6 +125,7 @@ class AccountCard(QFrame):
 class DashboardView(QWidget):
     go_accounts = Signal()
     go_notifications = Signal()
+    open_category = Signal(str)
     open_notification = Signal(object)
 
     def __init__(self) -> None:
@@ -145,6 +150,13 @@ class DashboardView(QWidget):
             self.cards[n] = card
             cards.addWidget(card)
         lay.addLayout(cards)
+        lay.addSpacing(10)
+
+        self.cat_title = label("Por categoría", "sectionTitle")
+        lay.addWidget(self.cat_title)
+        self.cat_box = QWidget()
+        self.cat_flow = FlowLayout(self.cat_box, spacing=10)
+        lay.addWidget(self.cat_box)
         lay.addSpacing(10)
 
         head = QHBoxLayout()
@@ -172,6 +184,20 @@ class DashboardView(QWidget):
         for n, card in self.cards.items():
             card.update_data(connected.get(n, False), profiles.get(n), stats.get(n), avatars.get(n))
 
+        clear_layout(self.cat_flow)
+        groups = group_by_category(notifications)
+        for cat in CATEGORIES:
+            items = groups[cat.key]
+            if not items:
+                continue
+            tile = CategoryTile(cat, len(items), sum(1 for x in items if x.id not in seen))
+            tile.clicked.connect(self.open_category)
+            self.cat_flow.addWidget(tile)
+        self.cat_title.setVisible(bool(notifications))
+        self.cat_box.setVisible(bool(notifications))
+        self.cat_flow.invalidate()
+        self.cat_box.updateGeometry()
+
         clear_layout(self.recent)
         self._cards = {}
         if not notifications:
@@ -195,8 +221,16 @@ class DashboardView(QWidget):
 
 # ============================================================== Notificaciones
 PAGE_SIZE = 100
+PREVIEW_PER_CATEGORY = 3
+
 
 class NotificationsView(QWidget):
+    """Notificaciones clasificadas por categoría.
+
+    En «Todas» se ve una sección por categoría con sus últimas notificaciones; al elegir
+    una categoría se listan todas las suyas agrupadas por día.
+    """
+
     open_notification = Signal(object)
     mark_all_read = Signal()
 
@@ -205,19 +239,20 @@ class NotificationsView(QWidget):
         self._items: list[Notification] = []
         self._seen: set = set()
         self._filter = "all"
+        self._category = "all"
         self._unread_only = False
         self._limit = PAGE_SIZE
         self._cards: dict[str, NotificationCard] = {}
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(14)
+        lay.setSpacing(12)
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
-        for key, text in (("all", "Todas"), *((n, NETWORKS[n]["name"]) for n in NETWORK_IDS),
+        for key, text in (("all", "Todas las redes"), *((n, NETWORKS[n]["name"]) for n in NETWORK_IDS),
                           ("fbweb", "Perfil y grupos")):
             chip = button(text, "chip")
             chip.setCheckable(True)
@@ -232,15 +267,28 @@ class NotificationsView(QWidget):
         bar.addWidget(self.unread_chip)
         bar.addStretch(1)
         mark = button("Marcar todo como leído")
+        self.mark_btn = mark
         mark.setIcon(icons.icon("check", C["text"]))
         mark.clicked.connect(self.mark_all_read)
         bar.addWidget(mark)
         lay.addLayout(bar)
 
+        # Chips de categoría (se rehacen con cada cambio para mostrar los recuentos).
+        self.cat_box = QWidget()
+        self.cat_flow = FlowLayout(self.cat_box, spacing=8)
+        self.cat_group = QButtonGroup(self)
+        self.cat_group.setExclusive(True)
+        lay.addWidget(self.cat_box)
+
         area, self.list = scroll_page()
+        self.area = area
         self.list.setSpacing(10)
         lay.addWidget(area, 1)
 
+    def retheme(self) -> None:
+        self.mark_btn.setIcon(icons.icon("check", C["text"]))
+
+    # ------------------------------------------------------------- filtros
     def _set_filter(self, key: str) -> None:
         self._filter = key
         self._limit = PAGE_SIZE
@@ -250,6 +298,12 @@ class NotificationsView(QWidget):
         self._unread_only = on
         self._limit = PAGE_SIZE
         self._rebuild()
+
+    def set_category(self, key: str) -> None:
+        self._category = key if key in BY_KEY else "all"
+        self._limit = PAGE_SIZE
+        self._rebuild()
+        self.area.verticalScrollBar().setValue(0)
 
     def _show_more(self) -> None:
         self._limit += PAGE_SIZE
@@ -265,32 +319,94 @@ class NotificationsView(QWidget):
         self._seen = seen
         self._rebuild()
 
+    def _matches_network(self, n: Notification) -> bool:
+        return (self._filter == "all" or n.network == self._filter
+                or (self._filter == "fbweb" and n.id.startswith("fbw:")))
+
+    # ------------------------------------------------------------ montaje
+    def _rebuild_categories(self, groups: dict[str, list[Notification]]) -> None:
+        for b in self.cat_group.buttons():
+            self.cat_group.removeButton(b)
+        clear_layout(self.cat_flow)
+        total = sum(len(v) for v in groups.values())
+        entries = [("all", "Todas", total, "")]
+        entries += [(c.key, c.short, len(groups[c.key]), c.hint) for c in CATEGORIES
+                    if groups[c.key] or c.key == self._category]
+        for key, text, count, hint in entries:
+            chip = button(f"{text}  {fmt_num(count)}", "chip")
+            chip.setCheckable(True)
+            chip.setChecked(key == self._category)
+            chip.setToolTip(hint)
+            chip.clicked.connect(lambda _=False, k=key: self.set_category(k))
+            self.cat_group.addButton(chip)
+            self.cat_flow.addWidget(chip)
+
+    def _empty(self, text: str) -> None:
+        empty = label(text, "muted")
+        empty.setAlignment(Qt.AlignCenter)
+        empty.setMinimumHeight(220)
+        self.list.addWidget(empty)
+        self.list.addStretch(1)
+
+    def _add_card(self, n: Notification) -> None:
+        card = NotificationCard(n, n.id in self._seen)
+        card.clicked.connect(self.open_notification)
+        self._cards[n.id] = card
+        self.list.addWidget(card)
+
     def _rebuild(self) -> None:
         clear_layout(self.list)
         self._cards = {}
-        items = [n for n in self._items
-                 if (self._filter == "all" or n.network == self._filter
-                     or (self._filter == "fbweb" and n.id.startswith("fbw:")))
+        items = [n for n in self._items if self._matches_network(n)
                  and (not self._unread_only or n.id not in self._seen)]
+        groups = group_by_category(items)
+        self._rebuild_categories(groups)
+
         if not items:
-            empty = label("Todo al día ✨" if self._items else "No hay notificaciones todavía.", "muted")
-            empty.setAlignment(Qt.AlignCenter)
-            empty.setMinimumHeight(220)
-            self.list.addWidget(empty)
-            self.list.addStretch(1)
+            self._empty("Todo al día ✨" if self._items else "No hay notificaciones todavía.")
             return
+        if self._category == "all":
+            self._build_overview(groups)
+        else:
+            self._build_category(groups[self._category])
+
+    def _build_overview(self, groups: dict[str, list[Notification]]) -> None:
+        """Una sección por categoría con sus notificaciones más recientes."""
+        for cat in CATEGORIES:
+            items = groups[cat.key]
+            if not items:
+                continue
+            unread = sum(1 for x in items if x.id not in self._seen)
+            head = CategoryHeader(cat, len(items), unread)
+            head.setContentsMargins(0, 10 if self.list.count() else 0, 0, 0)
+            self.list.addWidget(head)
+            for n in items[:PREVIEW_PER_CATEGORY]:
+                self._add_card(n)
+            if len(items) > PREVIEW_PER_CATEGORY:
+                more = button(f"Ver las {fmt_num(len(items))} de «{cat.short}» →", "link")
+                more.clicked.connect(lambda _=False, k=cat.key: self.set_category(k))
+                self.list.addWidget(more, 0, Qt.AlignLeft)
+        self.list.addStretch(1)
+
+    def _build_category(self, items: list[Notification]) -> None:
+        cat = BY_KEY[self._category]
+        if not items:
+            self._empty(f"No hay notificaciones en «{cat.name}».")
+            return
+        back = button("← Todas las categorías", "link")
+        back.clicked.connect(lambda: self.set_category("all"))
+        self.list.addWidget(back, 0, Qt.AlignLeft)
+        self.list.addWidget(CategoryHeader(cat, len(items),
+                                           sum(1 for x in items if x.id not in self._seen)))
         current = None
         for n in items[:self._limit]:
             group = day_group(n.timestamp)
             if group != current:
                 current = group
                 head = label(group, "dayHeader")
-                head.setContentsMargins(4, 8 if self.list.count() else 0, 0, 0)
+                head.setContentsMargins(4, 8, 0, 0)
                 self.list.addWidget(head)
-            card = NotificationCard(n, n.id in self._seen)
-            card.clicked.connect(self.open_notification)
-            self._cards[n.id] = card
-            self.list.addWidget(card)
+            self._add_card(n)
         remaining = len(items) - self._limit
         if remaining > 0:
             more = button(f"Mostrar más ({remaining} restantes)")
@@ -301,5 +417,3 @@ class NotificationsView(QWidget):
             end.setAlignment(Qt.AlignCenter)
             self.list.addWidget(end)
         self.list.addStretch(1)
-
-

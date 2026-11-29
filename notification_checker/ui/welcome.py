@@ -1,12 +1,17 @@
-"""Animación de bienvenida «Hola, <cuenta>» a pantalla completa sobre la ventana."""
+"""Animación de bienvenida «Hola, <cuenta>» a pantalla completa sobre la ventana.
+
+Si se le pide (`wait_for_result`), mientras se anima la app busca notificaciones nuevas y el
+subtítulo pasa de «Buscando notificaciones nuevas…» al resultado («Tienes 3 notificaciones
+nuevas…»). Espera un máximo de `MAX_WAIT_MS` a ese resultado antes de desaparecer.
+"""
 
 from __future__ import annotations
 
 import math
 
 from PySide6.QtCore import (
-    Property, QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation,
-    QRectF, QSequentialAnimationGroup, Qt, Signal,
+    Property, QElapsedTimer, QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation,
+    QRectF, QSequentialAnimationGroup, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QRadialGradient
 from PySide6.QtWidgets import QWidget
@@ -22,13 +27,25 @@ def _ease_out(v: float) -> float:
     return 1 - (1 - v) ** 3
 
 
+MAX_WAIT_MS = 10_000   # lo más que se alarga la intro esperando el recuento
+READ_RESULT_MS = 2200  # tiempo para leer el resultado antes de desaparecer
+
+
 class WelcomeOverlay(QWidget):
     finished = Signal()
 
-    def __init__(self, parent: QWidget, name: str, subtitle: str) -> None:
+    def __init__(self, parent: QWidget, name: str, subtitle: str,
+                 wait_for_result: bool = False) -> None:
         super().__init__(parent)
         self.name = name.strip()
         self.subtitle = subtitle
+        self.detail = ""
+        self._searching = wait_for_result   # puntos animados en el subtítulo
+        self._waiting = False               # animación terminada, esperando el resultado
+        self._result_clock = QElapsedTimer()
+        self._wait_timer = QTimer(self)
+        self._wait_timer.setSingleShot(True)
+        self._wait_timer.timeout.connect(self._fade_out)
         self._reveal = 0.0
         self._fade = 1.0
         self._t = 0.0
@@ -47,11 +64,12 @@ class WelcomeOverlay(QWidget):
         fade.setStartValue(1.0)
         fade.setEndValue(0.0)
         fade.setEasingCurve(QEasingCurve.InOutQuad)
+        self._fade_anim = fade
+        fade.finished.connect(self._finish)
         self._group = QSequentialAnimationGroup(self)
         self._group.addAnimation(reveal)
         self._group.addPause(1400)
-        self._group.addAnimation(fade)
-        self._group.finished.connect(self._finish)
+        self._group.finished.connect(self._hold)
 
         self._glow = QPropertyAnimation(self, b"t", self)
         self._glow.setDuration(9000)
@@ -92,11 +110,38 @@ class WelcomeOverlay(QWidget):
         self._glow.start()
         self._group.start()
 
+    def set_result(self, text: str, detail: str = "") -> None:
+        """Muestra el recuento de notificaciones nuevas en lugar de «Buscando…»."""
+        self.subtitle, self.detail = text, detail
+        self._searching = False
+        self._result_clock.start()
+        self.update()
+        if self._waiting:
+            self._wait_timer.start(READ_RESULT_MS)
+
+    def _hold(self) -> None:
+        """Fin de la animación: espera al resultado si aún no ha llegado, o deja leerlo."""
+        if self._searching:
+            self._waiting = True
+            self._wait_timer.start(MAX_WAIT_MS)
+        elif self._result_clock.isValid() and self._result_clock.elapsed() < READ_RESULT_MS:
+            self._waiting = True
+            self._wait_timer.start(READ_RESULT_MS - self._result_clock.elapsed())
+        else:
+            self._fade_out()
+
+    def _fade_out(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._fade_anim.start()
+
     def skip(self) -> None:
         if self._closing:
             return
         self._closing = True
         self._group.stop()
+        self._wait_timer.stop()
         quick = QPropertyAnimation(self, b"fade", self)
         quick.setDuration(320)
         quick.setStartValue(self._fade)
@@ -204,12 +249,25 @@ class WelcomeOverlay(QWidget):
         s = _clamp((self._reveal - 0.6) / 0.4)
         if s > 0 and self.subtitle:
             sub = QFont(self.font())
-            sub.setPixelSize(max(14, int(px * 0.2)))
+            sub_px = max(14, int(px * 0.2))
+            sub.setPixelSize(sub_px)
+            text = self.subtitle
+            if self._searching:
+                text = text.rstrip("…. ") + "." * (1 + int(self._t * 9 * 2.5) % 3)
+            else:
+                sub.setWeight(QFont.Weight.DemiBold)
             p.setFont(sub)
             p.setOpacity(self._fade * s)
-            p.setPen(QColor(C["muted"]))
-            rect = QRectF(0, baseline + px * 0.5 + (1 - s) * 12, w, px)
-            p.drawText(rect, Qt.AlignHCenter | Qt.AlignTop, self.subtitle)
+            p.setPen(QColor(C["muted"] if self._searching else C["text"]))
+            top = baseline + px * 0.5 + (1 - s) * 12
+            p.drawText(QRectF(0, top, w, px), Qt.AlignHCenter | Qt.AlignTop, text)
+            if self.detail:
+                small = QFont(self.font())
+                small.setPixelSize(max(13, int(sub_px * 0.72)))
+                p.setFont(small)
+                p.setPen(QColor(C["muted"]))
+                p.drawText(QRectF(0, top + sub_px * 1.7, w, px), Qt.AlignHCenter | Qt.AlignTop,
+                           self.detail)
 
         p.setOpacity(self._fade * 0.6 * _clamp(self._reveal * 2 - 1))
         hint = QFont(self.font())

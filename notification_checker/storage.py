@@ -1,9 +1,10 @@
 """Almacenamiento: secretos en el llavero del sistema y estado no secreto en JSON.
 
-* Tokens, App Secret y Client Secret -> Secret Service (GNOME Keyring / KWallet)
-  mediante `keyring`. Nunca se escriben en disco en claro.
+* Tokens, App Secret y Client Secret -> llavero del sistema mediante `keyring`
+  (Secret Service en Linux, Administrador de credenciales en Windows). Nunca se escriben
+  en disco en claro.
 * Caché de perfiles, estadísticas y notificaciones -> ~/.local/share/notification-checker
-  con permisos 0600 (carpeta 0700).
+  (en Windows, %LOCALAPPDATA%\\notification-checker) con permisos 0600 (carpeta 0700).
 """
 
 from __future__ import annotations
@@ -26,7 +27,15 @@ def _xdg(var: str, default: str) -> Path:
     return Path(value) if value else Path(default).expanduser()
 
 
-DATA_DIR = _xdg("XDG_DATA_HOME", "~/.local/share") / APP_ID
+if os.name == "nt":
+    DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path("~/AppData/Local").expanduser()) / APP_ID
+else:
+    DATA_DIR = _xdg("XDG_DATA_HOME", "~/.local/share") / APP_ID
+
+# El Administrador de credenciales de Windows admite ~2,5 KB por secreto (en UTF-16):
+# los valores largos se guardan en varios trozos.
+CHUNK_CHARS = 1000
+_CHUNK_TAG = "__chunks__:"
 
 
 def ensure_private_dir(path: Path) -> Path:
@@ -113,7 +122,7 @@ class SecretStore:
             if self._keyring is None:
                 return None
             try:
-                raw = self._keyring.get_password(self.SERVICE, key)
+                raw = self._read(key)
                 value = json.loads(raw) if raw else None
             except Exception as exc:
                 log.warning("No se pudo leer «%s» del llavero: %s", key, exc)
@@ -125,7 +134,7 @@ class SecretStore:
         kr = self._require()
         with self._lock:
             try:
-                kr.set_password(self.SERVICE, key, json.dumps(value))
+                self._write(kr, key, json.dumps(value))
             except Exception as exc:
                 raise SecretStoreError(f"No se pudo guardar en el llavero: {exc}") from None
             self._cache[key] = dict(value)
@@ -133,11 +142,45 @@ class SecretStore:
     def delete(self, key: str) -> None:
         kr = self._require()
         with self._lock:
+            self._delete_chunks(kr, key)
             try:
                 kr.delete_password(self.SERVICE, key)
             except Exception:  # PasswordDeleteError si no existía
                 pass
             self._cache[key] = None
+
+    # ------------------------------------------------- valores en varios trozos
+    def _read(self, key: str) -> str | None:
+        raw = self._keyring.get_password(self.SERVICE, key)
+        if raw and raw.startswith(_CHUNK_TAG):
+            count = int(raw[len(_CHUNK_TAG):])
+            parts = [self._keyring.get_password(self.SERVICE, f"{key}#{i}") for i in range(count)]
+            if any(p is None for p in parts):
+                raise SecretStoreError(f"Faltan trozos de «{key}» en el llavero.")
+            raw = "".join(parts)
+        return raw
+
+    def _write(self, kr, key: str, raw: str) -> None:
+        self._delete_chunks(kr, key)
+        if os.name != "nt" or len(raw) <= CHUNK_CHARS:
+            kr.set_password(self.SERVICE, key, raw)
+            return
+        parts = [raw[i:i + CHUNK_CHARS] for i in range(0, len(raw), CHUNK_CHARS)]
+        for i, part in enumerate(parts):
+            kr.set_password(self.SERVICE, f"{key}#{i}", part)
+        kr.set_password(self.SERVICE, key, f"{_CHUNK_TAG}{len(parts)}")
+
+    def _delete_chunks(self, kr, key: str) -> None:
+        try:
+            raw = kr.get_password(self.SERVICE, key)
+        except Exception:
+            return
+        if raw and raw.startswith(_CHUNK_TAG):
+            for i in range(int(raw[len(_CHUNK_TAG):])):
+                try:
+                    kr.delete_password(self.SERVICE, f"{key}#{i}")
+                except Exception:
+                    pass
 
 
 def _friendly_backend(module: str, cls_name: str) -> str:
@@ -146,6 +189,8 @@ def _friendly_backend(module: str, cls_name: str) -> str:
         return "Secret Service (GNOME Keyring / KWallet)"
     if "kwallet" in m:
         return "KWallet"
+    if "windows" in m or "winvault" in cls_name.lower():
+        return "Administrador de credenciales de Windows"
     if "chainer" in m:
         return "Llavero del sistema"
     return f"{module}.{cls_name}"

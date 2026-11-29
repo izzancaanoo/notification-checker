@@ -6,9 +6,9 @@
 
 **Tus notificaciones y visitas de Instagram, Facebook y TikTok en una sola app de escritorio.**
 
-Hecha en Python + Qt (PySide6) para Linux. Bonita, rápida y sin enviar tus datos a ningún servidor de terceros.
+Hecha en Python + Qt (PySide6) para Linux y Windows. Bonita, rápida y sin enviar tus datos a ningún servidor de terceros.
 
-[Descargar v1.0.0](https://github.com/izzancaanoo/notification-checker/releases/latest) ·
+[Descargar v1.0.1](https://github.com/izzancaanoo/notification-checker/releases/latest) ·
 [Instalación](#instalación) ·
 [Configuración](docs/CONFIGURAR_APPS.md)
 
@@ -25,7 +25,12 @@ Hecha en Python + Qt (PySide6) para Linux. Bonita, rápida y sin enviar tus dato
   - nuevos «me gusta», reacciones y seguidores;
   - las notificaciones de tu **perfil personal de Facebook y tus grupos**.
 - **Historial completo**: al conectar una cuenta importa las notificaciones que ya tenías.
-- **Filtros** por red, «Perfil y grupos» y «Solo sin leer». Las notificaciones se agrupan por día.
+- **Textos claros**: cada notificación dice qué ha pasado («Nuevo comentario en tu foto»), quién y dónde, en lugar de copiar la frase de Facebook o Instagram.
+- **Resumen al abrir**: la animación de bienvenida te dice cuántas notificaciones nuevas tienes desde tu última visita.
+- **Clasificadas por categorías**: mensajes directos, comentarios en tus publicaciones, respuestas, menciones y etiquetas, «me gusta» y reacciones, seguidores y amistades, compartidos, grupos, eventos y cumpleaños, tu actividad y otras. La pantalla de inicio muestra cuántas hay sin leer en cada una.
+- **Modo claro y oscuro**: elige «Sistema», «Claro» u «Oscuro» abajo en la barra lateral.
+- **Actualizaciones automáticas**: al abrir la app comprueba si hay una versión nueva en GitHub, te enseña las novedades y la descarga, la instala y reinicia la app con un clic (o te deja saltar esa versión).
+- **Filtros** por red, «Perfil y grupos», categoría y «Solo sin leer». Dentro de cada categoría se agrupan por día.
 - **Asistente paso a paso** para conectar las cuentas: abre cada página, te dice qué pulsar y comprueba tus claves al momento.
 - **Seguridad**: los tokens se guardan cifrados en el llavero del sistema (GNOME Keyring o KWallet), nunca en texto plano.
 - Se actualiza sola cada 10 minutos. También puedes pulsar **F5**.
@@ -41,7 +46,22 @@ Hecha en Python + Qt (PySide6) para Linux. Bonita, rápida y sin enviar tus dato
 
 ## Instalación
 
+### Windows
+
+1. Descarga **`NotificationChecker-windows.exe`** de la [última versión](https://github.com/izzancaanoo/notification-checker/releases/latest).
+2. Guárdalo en una carpeta tuya (por ejemplo, *Documentos*) y ábrelo. No necesita instalación.
+
+Como el ejecutable no está firmado, Windows SmartScreen puede avisar la primera vez: pulsa **Más información › Ejecutar de todas formas**. La primera apertura tarda unos segundos más. Los tokens se guardan en el **Administrador de credenciales de Windows** y las actualizaciones se instalan solas desde la propia app.
+
 ### Arch Linux y derivadas (Manjaro, EndeavourOS…)
+
+Con el paquete ya compilado de la release:
+
+```bash
+sudo pacman -U https://github.com/izzancaanoo/notification-checker/releases/download/v1.0.1/notification-checker-1.0.1-1-any.pkg.tar.zst
+```
+
+O compilándolo tú:
 
 ```bash
 sudo pacman -S --needed git base-devel
@@ -61,7 +81,7 @@ sudo pacman -S gnome-keyring
 ### Otras distribuciones (con pipx)
 
 ```bash
-pipx install https://github.com/izzancaanoo/notification-checker/releases/download/v1.0.0/notification_checker-1.0.0-py3-none-any.whl
+pipx install https://github.com/izzancaanoo/notification-checker/releases/download/v1.0.1/notification_checker-1.0.1-py3-none-any.whl
 notification-checker
 ```
 
@@ -124,10 +144,14 @@ notification_checker/
 ├── providers/meta.py     Facebook + Instagram (Graph API v25)
 ├── providers/tiktok.py   TikTok (Login Kit Desktop)
 ├── facebook_web.py       notificaciones del perfil personal (QtWebEngine)
+├── updater.py            busca e instala nuevas versiones desde GitHub
 └── ui/                   ventana, vistas, asistente, animación y widgets
 ```
 
 Para ver mensajes de depuración: `NC_DEBUG=1 notification-checker`.
+Para que no busque actualizaciones al arrancar: `NC_NO_UPDATE_CHECK=1 notification-checker`.
+
+**Publicar una versión:** sube la versión en `pyproject.toml`, `notification_checker/__init__.py` y `packaging/PKGBUILD`, ejecuta `packaging/release.sh` y adjunta los tres archivos de `dist/` a la release. Al publicarla, GitHub Actions compila el `.exe` de Windows y lo añade a la release (`.github/workflows/windows.yml`). La app instalada usa el `.pkg.tar.zst` (Arch), el `.whl` (pipx) o el `.exe` (Windows) para actualizarse sola.
 
 ## Licencia
 

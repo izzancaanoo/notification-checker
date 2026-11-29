@@ -398,7 +398,7 @@ class MetaProvider:
                 out.append(Notification(
                     id=f"fb:comment:{c['id']}",
                     network="facebook",
-                    kind="own_comment" if mine else "comment",
+                    kind="own_comment" if mine else ("reply" if reply else "comment"),
                     title=title,
                     actor="" if mine else who,
                     body=c.get("message", ""),
@@ -520,7 +520,7 @@ class MetaProvider:
             out.append(Notification(
                 id=f"ig:comment:{c['id']}",
                 network="instagram",
-                kind="own_comment" if mine else "comment",
+                kind="own_comment" if mine else ("reply" if reply else "comment"),
                 title=title,
                 actor="" if mine else f"@{who}",
                 body=c.get("text", ""),
@@ -654,7 +654,7 @@ def activity_events(network: str, prefix: str, noun: str, posts: list[dict], fol
         out.append(Notification(
             id=f"{prefix}:follower:{now.isoformat()}", network=network, kind="follower",
             title=f"{d} seguidor{'es' if d > 1 else ''} nuevo{'s' if d > 1 else ''}",
-            body=f"Ahora tienes {followers:,} seguidores.".replace(",", "."),
+            body=f"Ahora tienes {followers:,} seguidor{'es' if followers != 1 else ''}.".replace(",", "."),
             timestamp=now,
         ))
     return out, likes

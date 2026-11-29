@@ -62,16 +62,24 @@ def parse_relative(text: str, now: datetime) -> datetime | None:
 
 def _kind(ntype: str, sentence: str) -> str:
     t, s = ntype.lower(), sentence.lower()
-    if "mention" in t or "mencion" in s or "mentioned" in s or "etiquet" in s or "tagged" in s:
+    if "mention" in t or "tag" in t or "mencion" in s or "mentioned" in s or "etiquet" in s \
+            or "tagged" in s:
         return "mention"
+    # Antes que los comentarios: «reaccionó a tu comentario» es una reacción.
+    if "reaction" in t or "like" in t or "reaccion" in s or "le gusta" in s or "les gusta" in s \
+            or "liked" in s or "reacted" in s:
+        return "like"
     if "reply" in t or "respondi" in s or "replied" in s:
         return "reply"
     if "comment" in t or "coment" in s or "commented" in s:
         return "comment"
-    if "reaction" in t or "like" in t or "reaccion" in s or "le gusta" in s or "les gusta" in s \
-            or "liked" in s or "reacted" in s:
-        return "like"
-    if "friend" in t or "amistad" in s or "friend" in s:
+    if "share" in t or "compartió" in s or "compartieron" in s or "shared" in s:
+        return "share"
+    if "event" in t or "birthday" in t or "evento" in s or "event" in s or "cumple" in s \
+            or "birthday" in s:
+        return "event"
+    if "friend" in t or "follow" in t or "amistad" in s or "friend" in s or "seguir" in s \
+            or "follow" in s:
         return "friend"
     if "group" in t or "grupo" in s or "group" in s:
         return "group"
@@ -231,7 +239,27 @@ def _create_source_class():
             if not ok:
                 self._done({"ok": False, "error": "No se pudo cargar Facebook"})
                 return
-            QTimer.singleShot(3500, self._scroll)  # deja que la página termine de pintar
+            # Se espera a que la página pinte las notificaciones (antes, 3,5 s fijos).
+            self._ready_polls = 12  # 12 × 0,3 s ≈ 3,5 s como máximo
+            self._wait_ready()
+
+        def _wait_ready(self) -> None:
+            if not self._busy:
+                return
+            self.page.runJavaScript(_EXTRACT_JS, 0, self._ready_checked)
+
+        def _ready_checked(self, result) -> None:
+            if not self._busy:
+                return
+            try:
+                data = json.loads(result or "{}")
+            except (TypeError, ValueError):
+                data = {}
+            self._ready_polls -= 1
+            if data.get("items") or data.get("login") or self._ready_polls <= 0:
+                self._scroll()
+            else:
+                QTimer.singleShot(300, self._wait_ready)
 
         def _scroll(self) -> None:
             if not self._busy:

@@ -81,7 +81,7 @@ class DailyStat:
 class Notification:
     id: str
     network: str
-    kind: str  # comment | message | mention | follower | like
+    kind: str  # comment | reply | message | mention | follower | friend | like | share | event | group | activity | own_*
     title: str
     body: str
     timestamp: datetime
@@ -99,6 +99,9 @@ class Notification:
     def from_dict(cls, data: dict) -> "Notification":
         data = dict(data)
         data["timestamp"] = parse_iso(data.get("timestamp"))
+        # La 1.0.0 guardaba las respuestas de otras personas como «comment».
+        if data.get("kind") == "comment" and "respondió a un comentario" in (data.get("title") or ""):
+            data["kind"] = "reply"
         return _from_dict(cls, data)
 
 

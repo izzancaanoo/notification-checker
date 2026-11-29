@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "notification-checker"
-version = "1.0.0"
+version = "1.0.1"
 description = "Panel de escritorio con notificaciones y visitas de Instagram, Facebook y TikTok"
 readme = "README.md"
 requires-python = ">=3.11"

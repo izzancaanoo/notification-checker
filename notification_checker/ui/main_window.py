@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from dataclasses import replace
 import logging
 import threading
@@ -10,14 +11,14 @@ from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QProcess, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .. import APP_NAME
+from .. import APP_NAME, __version__, updater
 from ..models import NETWORKS, SYNC_VERSION, DailyStat, Notification, Profile, RefreshResult
 from ..net import AuthError
 from ..oauth import Cancelled
@@ -27,10 +28,13 @@ from .. import facebook_web
 from ..storage import DATA_DIR, SecretStore, SecretStoreError, StateFile
 from ..workers import TaskRunner
 from . import icons
+from . import theme
 from .theme import C, NETWORKS as NET_INFO
 from .accounts import AccountsView
 from .setup_flows import build_meta_steps, build_tiktok_steps
 from .views import DashboardView, NotificationsView
+from .categories import CATEGORIES, group_by_category
+from .update_dialog import RESTART, SKIP, UpdateDialog
 from .wizard import SetupWizard
 from .welcome import WelcomeOverlay
 from .widgets import NavButton, StatPill, Toast, label
@@ -75,6 +79,14 @@ class MainWindow(QMainWindow):
         self._wizard: SetupWizard | None = None
         self._profile = None  # perfil del navegador integrado (Facebook personal)
         self._fb = None
+        self.welcome = None
+        # Para contar en la intro lo que ha llegado desde la última vez que se abrió la app.
+        self._known_at_start = {x.id for lst in self.notifs.values() for x in lst}
+        self._counting_new = False
+        self._importing_keys: set[str] = set()
+        self._update_checking = False
+        self._pending_update: tuple | None = None
+        self._update_dialog: UpdateDialog | None = None
         self._build()
         self._render()
 
@@ -125,8 +137,15 @@ class MainWindow(QMainWindow):
             self.nav.append(b)
             sv.addWidget(b)
         sv.addStretch(1)
+        sv.addWidget(self._build_theme_switch())
+        sv.addSpacing(8)
         self.updated = label("", "sideFooter", wrap=True)
         sv.addWidget(self.updated)
+        self.version_btn = QPushButton(f"Versión {__version__} · Buscar actualizaciones",
+                                       objectName="versionLink")
+        self.version_btn.setCursor(Qt.PointingHandCursor)
+        self.version_btn.clicked.connect(lambda: self.check_updates(manual=True))
+        sv.addWidget(self.version_btn)
         h.addWidget(side)
 
         # --- contenido
@@ -171,7 +190,8 @@ class MainWindow(QMainWindow):
         h.addWidget(main, 1)
 
         self.dashboard.go_accounts.connect(lambda: self.go(2))
-        self.dashboard.go_notifications.connect(lambda: self.go(1))
+        self.dashboard.go_notifications.connect(self.show_category)
+        self.dashboard.open_category.connect(self.show_category)
         self.dashboard.open_notification.connect(self.open_notification)
         self.notifications_view.open_notification.connect(self.open_notification)
         self.notifications_view.mark_all_read.connect(self.mark_all_read)
@@ -193,6 +213,67 @@ class MainWindow(QMainWindow):
 
         self.toast = Toast(self)
         self.go(0)
+
+    # ================================================================ tema
+    def _build_theme_switch(self) -> QWidget:
+        """Selector Sistema / Claro / Oscuro de la barra lateral."""
+        box = QFrame(objectName="themeSwitch")
+        row = QHBoxLayout(box)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(2)
+        self.theme_group = QButtonGroup(self)
+        self.theme_group.setExclusive(True)
+        self._theme_buttons: dict[str, QPushButton] = {}
+        for key, text in theme.MODES:
+            b = QPushButton(text, objectName="themeOption")
+            b.setCheckable(True)
+            b.setChecked(key == theme.current_mode())
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIconSize(QSize(14, 14))
+            b.setToolTip({"system": "Seguir el tema del escritorio",
+                          "light": "Modo claro", "dark": "Modo oscuro"}[key])
+            b.clicked.connect(partial(self.set_theme, key))
+            self.theme_group.addButton(b)
+            self._theme_buttons[key] = b
+            row.addWidget(b)
+        self._theme_icons()
+        # Si se sigue al sistema, cambia solo cuando cambia el escritorio.
+        hints = QApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self._system_scheme_changed)
+        return box
+
+    def _theme_icons(self) -> None:
+        for key, ic in (("system", "monitor"), ("light", "sun"), ("dark", "moon")):
+            self._theme_buttons[key].setIcon(icons.icon(ic, size=14))
+
+    def set_theme(self, mode: str) -> None:
+        self.state.data.setdefault("ui", {})["theme"] = mode
+        self.state.save()
+        theme.apply_theme(mode)
+        self._theme_buttons[theme.current_mode()].setChecked(True)
+        self._retheme()
+
+    def _system_scheme_changed(self, *_args) -> None:
+        if theme.current_mode() == "system":
+            theme.apply_theme("system")
+            self._retheme()
+
+    def _retheme(self) -> None:
+        """Vuelve a pintar lo que guarda colores ya calculados (iconos, tarjetas, textos)."""
+        for (ic, _t, _s), b in zip(self.PAGES, self.nav):
+            b.setIcon(icons.icon(ic))
+        self.refresh_btn.setIcon(icons.icon("refresh", C["text"]))
+        self._theme_icons()
+        self.notifications_view.retheme()
+        self.accounts.retheme()
+        self._render()
+        for w in self.findChildren(QWidget):
+            w.update()
+
+    def show_category(self, key: str = "all") -> None:
+        self.notifications_view.set_category(key)
+        self.go(1)
 
     def go(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
@@ -271,12 +352,53 @@ class MainWindow(QMainWindow):
     # ================================================================ intro
     def _intro(self) -> None:
         name = self.account_name()
-        sub = ("Tu resumen de Instagram, Facebook y TikTok" if any(self.is_connected(n) for n in NETWORKS)
-               else "Conecta tus cuentas para empezar")
-        self.welcome = WelcomeOverlay(self, name, sub)
+        connected = any(self.is_connected(n) for n in (*NETWORKS, facebook_web.KEY))
+        # La primera vez no hay con qué comparar: no se cuenta nada.
+        self._counting_new = connected and bool(self._known_at_start)
+        if self._counting_new:
+            sub = "Buscando notificaciones nuevas…"
+        elif connected:
+            sub = "Tu resumen de Instagram, Facebook y TikTok"
+        else:
+            sub = "Conecta tus cuentas para empezar"
+        self.welcome = WelcomeOverlay(self, name, sub, wait_for_result=self._counting_new)
         self.welcome.finished.connect(self._after_intro)
         self.welcome.start()
         self.refresh_all()
+        if self._counting_new and not self._refreshing:
+            self._report_new()
+        self.check_updates()
+
+    def _new_since_last_visit(self) -> list[Notification]:
+        """Notificaciones sin leer que no estaban al abrir la app (sin contar importaciones)."""
+        out = []
+        for key, lst in self.notifs.items():
+            if key in self._importing_keys or not self.is_connected(key):
+                continue
+            out += [x for x in lst if x.id not in self._known_at_start and x.id not in self.seen
+                    and not x.kind.startswith("own_")]
+        return out
+
+    def _report_new(self) -> None:
+        self._counting_new = False
+        new = self._new_since_last_visit()
+        total = len(new)
+        if total == 0:
+            text, detail = "No tienes notificaciones nuevas desde tu última visita", ""
+        else:
+            text = (f"Tienes {total} notificación nueva" if total == 1
+                    else f"Tienes {total} notificaciones nuevas") + " desde tu última visita"
+            groups = group_by_category(new)
+            parts = sorted(((len(groups[c.key]), i, c) for i, c in enumerate(CATEGORIES)
+                            if groups[c.key]), key=lambda t: (-t[0], t[1]))
+            detail = " · ".join(c.count_text(n) for n, _i, c in parts[:4])
+            if len(parts) > 4:
+                detail += " · y más"
+        if self.welcome is not None:
+            self.welcome.set_result(text, detail)
+        elif total:
+            # La intro ya terminó (alguna red tardó): se avisa con un mensaje.
+            self.toast.show_message(f"{text}{': ' + detail if detail else ''}.", "ok")
 
     def _after_intro(self) -> None:
         self.welcome = None
@@ -289,10 +411,81 @@ class MainWindow(QMainWindow):
             )
         elif not any(self.is_connected(n) for n in NETWORKS):
             self.go(2)
+        self._show_pending_update()
+
+    # =========================================================== actualizaciones
+    def check_updates(self, manual: bool = False) -> None:
+        """Busca una versión nueva en GitHub (al arrancar o desde la barra lateral)."""
+        if self._update_checking or (not manual and os.environ.get("NC_NO_UPDATE_CHECK")):
+            return
+        self._update_checking = True
+        if manual:
+            self.version_btn.setText("Buscando actualizaciones…")
+
+        def work():
+            release = updater.check_for_update()
+            return release, (updater.install_method() if release else "")
+
+        self.runner.run(work, lambda r: self._update_checked(r, manual),
+                        lambda e: self._update_check_failed(e, manual))
+
+    def _update_checked(self, result: tuple, manual: bool) -> None:
+        self._update_checking = False
+        self.version_btn.setText(f"Versión {__version__} · Buscar actualizaciones")
+        release, method = result
+        if release is None:
+            if manual:
+                self.toast.show_message(f"Tienes la última versión ({__version__}).", "ok")
+            return
+        skipped = (self.state.data.get("updates") or {}).get("skipped")
+        if not manual and skipped == release.version:
+            log.info("Versión %s disponible, pero la has saltado.", release.version)
+            return
+        self._pending_update = (release, method)
+        self._show_pending_update()
+
+    def _update_check_failed(self, exc: Exception, manual: bool) -> None:
+        self._update_checking = False
+        self.version_btn.setText(f"Versión {__version__} · Buscar actualizaciones")
+        log.info("No se pudo comprobar si hay actualizaciones: %s", exc)
+        if manual:
+            self.toast.show_message("No se pudo comprobar si hay actualizaciones.", "error")
+
+    def _show_pending_update(self) -> None:
+        # Se espera a que termine la animación de bienvenida.
+        if self._pending_update is None or self.welcome is not None \
+                or self._update_dialog is not None:
+            return
+        release, method = self._pending_update
+        self._pending_update = None
+        dlg = UpdateDialog(release, method, str(ASSETS / "icon.svg"), self._dialog_parent())
+        dlg.finished.connect(lambda code: self._update_dialog_done(release, code))
+        self._update_dialog = dlg
+        dlg.open()
+
+    def _update_dialog_done(self, release, code: int) -> None:
+        self._update_dialog.deleteLater()
+        self._update_dialog = None
+        if code == SKIP:
+            self.state.data.setdefault("updates", {})["skipped"] = release.version
+            self.state.save()
+            self.toast.show_message(f"No se volverá a avisar de la versión {release.version}.")
+        elif code == RESTART:
+            self._restart()
+
+    def _restart(self) -> None:
+        """Guarda, cierra y vuelve a abrir la app (ya con la versión nueva)."""
+        self.close()
+        cmd = updater.restart_command()
+        # Desde la carpeta personal, para no importar por error una copia del código fuente.
+        if not QProcess.startDetached(cmd[0], cmd[1:], str(Path.home())):
+            log.error("No se pudo reiniciar la aplicación automáticamente.")
+        QApplication.quit()
 
     # ============================================================== refresh
     def refresh_all(self) -> None:
         started, importing = False, []
+        self._importing_keys = set()
         for n in NETWORKS:
             if not self.is_connected(n) or n in self._refreshing:
                 continue
@@ -302,6 +495,7 @@ class MainWindow(QMainWindow):
             pstate = copy.deepcopy((self.state.data.get("providers") or {}).get(n) or {})
             if pstate.get("sync_version") != SYNC_VERSION:
                 importing.append(NET_INFO[n]["name"])
+                self._importing_keys.add(n)
             self.runner.run(partial(provider.refresh, n, pstate),
                             partial(self._refreshed, n), partial(self._refresh_failed, n))
         if self.is_connected(facebook_web.KEY) and facebook_web.KEY not in self._refreshing:
@@ -312,6 +506,7 @@ class MainWindow(QMainWindow):
                 first = not self._web_state().get("synced")
                 if first:
                     importing.append("Facebook (perfil y grupos)")
+                    self._importing_keys.add(facebook_web.KEY)
                 source.refresh(deep=first)
         if importing:
             self.toast.show_message(
@@ -328,6 +523,8 @@ class MainWindow(QMainWindow):
             self.state.data["last_update"] = datetime.now().strftime("%H:%M")
         self._save()
         self._render()
+        if self._counting_new and not self._refreshing:
+            self._report_new()
 
     def _refreshed(self, network: str, res: RefreshResult) -> None:
         if not self.is_connected(network):  # se desconectó mientras tanto
