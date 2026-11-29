@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Notification Checker
+GenericName=Panel de redes sociales
+Comment=Notificaciones y visitas de Instagram, Facebook y TikTok
+Exec=notification-checker
+Icon=notification-checker
+Terminal=false
+Categories=Network;Utility;Qt;
+Keywords=instagram;facebook;tiktok;notificaciones;redes;
+StartupWMClass=notification-checker

@@ -1,0 +1,33 @@
+# Paquete local: ejecuta `makepkg -si` dentro de esta carpeta.
+pkgname=notification-checker
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Panel de escritorio con notificaciones y visitas de Instagram, Facebook y TikTok"
+arch=('any')
+license=('MIT')
+depends=('python' 'pyside6' 'python-keyring' 'qt6-webengine')
+optdepends=('gnome-keyring: llavero Secret Service para guardar los tokens'
+            'kwallet: llavero de KDE (Secret Service)')
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+
+_root="$(realpath "${startdir}/..")"
+
+build() {
+  rm -rf "${srcdir}/src"
+  mkdir -p "${srcdir}/src"
+  cp -r "${_root}/notification_checker" "${_root}/pyproject.toml" "${_root}/README.md" "${_root}/LICENSE" "${srcdir}/src/"
+  cd "${srcdir}/src"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "${srcdir}/src"
+  python -m installer --destdir="${pkgdir}" dist/*.whl
+  install -Dm644 "${_root}/packaging/notification-checker.desktop" \
+    "${pkgdir}/usr/share/applications/notification-checker.desktop"
+  install -Dm644 "${_root}/notification_checker/assets/icon.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/notification-checker.svg"
+  install -Dm644 "${_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${_root}/docs/CONFIGURAR_APPS.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/CONFIGURAR_APPS.md"
+}
